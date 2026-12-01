@@ -37,19 +37,28 @@ ci-cd-web/
 ├─ tests/
 │  └─ app.test.js
 ├─ package.json
+├─ package-lock.json   (el genera npm, també es puja al repo)
+├─ .gitignore
 └─ .github/
    └─ workflows/
       └─ ci-cd.yml   (workflow de GitHub Actions)
 ```
 
+> `node_modules/` i `dist/` **no** es pugen al repositori: es generen (en local i al *pipeline*) amb `npm install` i `npm run build`.
+
 ### 2.1 Inicialitza el projecte
 
 ```bash
 mkdir ci-cd-web && cd ci-cd-web
-git init
+git init -b main          # la branca ha de dir-se main: el workflow només escolta main
 npm init -y
 npm install --save-dev jest
+printf "node_modules/\ndist/\n" > .gitignore
 ```
+
+> ⚠️ Sense `-b main`, segons la configuració de Git la branca es dirà `master` i el *pipeline* **no s'executarà mai**. Per fixar-ho per sempre: `git config --global init.defaultBranch main`.
+>
+> ⚠️ Crea el `.gitignore` **abans** del primer `git add .`, o pujaràs milers de fitxers de `node_modules/`.
 
 ### 2.2 Arxius mínims
 
@@ -65,7 +74,7 @@ npm install --save-dev jest
   </head>
   <body>
     <h1 id="title">Hola CI/CD 👋</h1>
-    <script src="./app.js"></script>
+    <script type="module" src="./app.js"></script>
   </body>
 </html>
 ```
@@ -95,7 +104,9 @@ test("greet retorna el nom", () => {
 });
 ```
 
-**`package.json`** (afegiu scripts)
+**`package.json`** (edita el que ha creat `npm init -y`)
+
+`npm init -y` crea un `package.json` amb un script `test` de mostra que no fa res. **No el substitueixis sencer**: només cal que hi afegeixis `"type": "module"` i canviïs la secció `"scripts"`. Ha de quedar així:
 
 ```json
 {
@@ -103,17 +114,26 @@ test("greet retorna el nom", () => {
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "test": "jest --runInBand",
+    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --runInBand",
     "build": "cp -r src dist"
   },
   "devDependencies": {
-    "jest": "^29.7.0"
+    "jest": "^30.0.0"
   }
 }
 ```
 
-* `npm test` executa els tests.
+* `"type": "module"` permet fer servir `import`/`export` a `app.js` i als tests.
+* `npm test` executa els tests. Jest necessita `--experimental-vm-modules` per entendre `import`; si poses només `jest`, falla amb *Cannot use import statement outside a module*.
 * `npm run build` copia `src/` a `dist/` (llest per desplegar a Pages).
+* **No toquis `devDependencies`**: deixa-hi la versió de Jest que hi ha posat `npm install`. Si no coincideix amb la del `package-lock.json`, el pas `npm ci` del *pipeline* fallarà.
+
+Abans de continuar, comprova en local que tot funciona:
+
+```bash
+npm test
+npm run build
+```
 
 **Fes el primer commit i crea el repositori remot**
 
@@ -151,12 +171,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout codi
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "24"
 
       - name: Instal·lar dependències
         run: npm ci
@@ -168,7 +188,7 @@ jobs:
         run: npm run build
 
       - name: Carregar artefacte per a Pages
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: "dist"
 
@@ -181,16 +201,16 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - name: Configurar Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
 
       - name: Desplegar a Pages
         id: deploy
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
 ```
 
 Què fa:
 
-* **CI** (job `ci`): *checkout* → Node 20 → `npm ci` → `npm test` → `npm run build` → puja `dist/` com a artefacte.
+* **CI** (job `ci`): *checkout* → Node 24 → `npm ci` → `npm test` → `npm run build` → puja `dist/` com a artefacte.
 * **CD** (job `deploy`): si és un *push* a `main`, configura **Pages** i **desplega** l’artefacte.
 
 > **Primer cop**: a Settings → **Pages**:
@@ -269,21 +289,26 @@ Afegeix script i pas al workflow:
 
 **Errors freqüents**
 
+* *Faig push i a Actions no surt res*: la branca es diu `master` i el workflow només escolta `main`. Canvia-li el nom i puja-la: `git branch -m master main` i `git push -u origin main`. Després, a **Settings → General → Default branch**, posa `main` i esborra la branca vella amb `git push origin --delete master`.
+* *El pas `npm ci` falla*: el `package.json` i el `package-lock.json` no coincideixen (p. ex. has canviat a mà la versió de Jest). Executa `npm install` en local i fes commit **dels dos** fitxers.
+* *Jest: “Cannot use import statement outside a module”*: l'script `test` ha de ser `node --experimental-vm-modules node_modules/jest/bin/jest.js --runInBand`.
 * *Permisos insuficients per Pages*: assegura `pages: write` i `id-token: write` al bloc `permissions`.
 * *Cap fitxer per desplegar*: comprova que `npm run build` crea `dist/` i que `upload-pages-artifact` apunta a `dist`.
 * *Tests fallen*: revisa `tests/*.test.js` i la sortida de Jest.
-* *Node no trobat*: confirma `actions/setup-node@v4` i una versió existent (“20” està bé).
+* *Node no trobat*: confirma `actions/setup-node@v7` i una versió existent (“24” està bé).
+* *Avís “Node.js 20 is deprecated”*: és només un avís; actualitza les accions a les versions d'aquest manual.
+* *Has pujat `node_modules/` al repo*: afegeix-lo al `.gitignore` i treu-lo de Git (sense esborrar-lo del disc) amb `git rm -r --cached node_modules`, i després fes commit.
 
 ---
 
 ## 8) Extensions útils (quan vulguis pujar de nivell)
 
-* **Matriu de versions** (prova amb Node 18 i 20):
+* **Matriu de versions** (prova amb Node 22 i 24):
 
   ```yaml
   strategy:
     matrix:
-      node: [18, 20]
+      node: [22, 24]
   ...
   with:
     node-version: ${{ matrix.node }}
@@ -294,7 +319,8 @@ Afegeix script i pas al workflow:
 
 ## 9) Checklist per a l’alumnat
 
-* [ ] Repo creat amb estructura `src/`, `tests/`, `dist/`.
+* [ ] Repo creat amb estructura `src/`, `tests/` i `.gitignore` (sense `node_modules/` ni `dist/` pujats).
+* [ ] La branca principal es diu `main`.
 * [ ] Workflow `ci-cd.yml` amb **CI (lint/tests/build)** i **CD (deploy)**.
 * [ ] **PRs** obligats a `main` i **status checks** requerits.
 * [ ] Pàgina publicada a **GitHub Pages**.
